@@ -1,0 +1,577 @@
+# ============================================================
+# TATAPLAY RETENTION - PART A
+# Python 3.12 / Google Colab
+# ============================================================
+
+import pandas as pd
+import numpy as np
+import sqlite3
+from pathlib import Path
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+BASE_DIR = Path("/content/drive/MyDrive/tataplay-retention")
+
+RAW_DIR = BASE_DIR / "data" / "raw"
+CLEAN_DIR = BASE_DIR / "data" / "clean"
+SQL_DIR = BASE_DIR / "sql"
+
+DB_PATH = BASE_DIR / "data" / "tataplay.db"
+
+CLEAN_DIR.mkdir(parents=True, exist_ok=True)
+SQL_DIR.mkdir(parents=True, exist_ok=True)
+
+# ============================================================
+# LOAD DATA
+# ============================================================
+
+print("Loading files...")
+
+subscribers = pd.read_csv(RAW_DIR / "subscribers.csv")
+recharges = pd.read_csv(RAW_DIR / "recharges.csv")
+plans = pd.read_csv(RAW_DIR / "plans.csv")
+
+print("Subscribers:", subscribers.shape)
+print("Recharges :", recharges.shape)
+print("Plans     :", plans.shape)
+
+# ============================================================
+# AUDIT FUNCTION
+# ============================================================
+
+def audit_dataframe(df, name):
+
+    print("\n" + "=" * 70)
+    print(f"AUDIT : {name}")
+    print("=" * 70)
+
+    print("\nShape")
+    print(df.shape)
+
+    print("\nData Types")
+    print(df.dtypes)
+
+    audit = pd.DataFrame({
+        "missing_count": df.isna().sum(),
+        "missing_pct": (
+            df.isna().mean() * 100
+        ).round(2)
+    })
+
+    print("\nMissing Values")
+    print(audit)
+
+    print("\nDuplicate Rows")
+    print(df.duplicated().sum())
+
+    return audit
+
+# ============================================================
+# RAW AUDIT
+# ============================================================
+
+audit_dataframe(subscribers, "SUBSCRIBERS")
+audit_dataframe(recharges, "RECHARGES")
+
+# ============================================================
+# SUBSCRIBER AUDIT NUMBERS
+# ============================================================
+
+print("\nSUBSCRIBER AUDIT")
+
+print(
+    "Distinct subscriber_id:",
+    subscribers["subscriber_id"].nunique()
+)
+
+print(
+    "Missing age:",
+    subscribers["age"].isna().sum()
+)
+
+print(
+    "Age outside 10-100:",
+    (
+        (subscribers["age"] < 10) |
+        (subscribers["age"] > 100)
+    ).sum()
+)
+
+print(
+    "Missing payment_mode:",
+    subscribers["payment_mode"].isna().sum()
+)
+
+print(
+    "Distinct city spellings:",
+    subscribers["city"].nunique(dropna=True)
+)
+
+print(
+    "Distinct auto_renew spellings:",
+    subscribers["auto_renew"].nunique(dropna=True)
+)
+
+# ============================================================
+# RECHARGE AUDIT NUMBERS
+# ============================================================
+
+print("\nRECHARGE AUDIT")
+
+print(
+    "Distinct recharge_id:",
+    recharges["recharge_id"].nunique()
+)
+
+non_numeric_amounts = pd.to_numeric(
+    recharges["amount_inr"],
+    errors="coerce"
+)
+
+print(
+    "Invalid amount_inr:",
+    non_numeric_amounts.isna().sum()
+)
+
+print(
+    "Distinct status values:",
+    recharges["status"].nunique()
+)
+
+# ============================================================
+# CLEAN SUBSCRIBERS
+# ============================================================
+
+print("\nCleaning subscribers...")
+
+subscribers_clean = (
+    subscribers
+    .drop_duplicates()
+    .copy()
+)
+
+city_map = {
+    "bangalore": "Bengaluru",
+    "bombay": "Mumbai",
+    "madras": "Chennai",
+    "calcutta": "Kolkata",
+    "new delhi": "Delhi",
+    "hyd": "Hyderabad"
+}
+
+subscribers_clean["city"] = (
+    subscribers_clean["city"]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+subscribers_clean["city"] = (
+    subscribers_clean["city"]
+    .replace(city_map)
+)
+
+subscribers_clean["city"] = (
+    subscribers_clean["city"]
+    .str.title()
+)
+
+subscribers_clean["auto_renew"] = (
+    subscribers_clean["auto_renew"]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+yes_values = [
+    "yes",
+    "y",
+    "true",
+    "1"
+]
+
+no_values = [
+    "no",
+    "n",
+    "false",
+    "0"
+]
+
+subscribers_clean["auto_renew"] = np.where(
+    subscribers_clean["auto_renew"].isin(yes_values),
+    "Yes",
+    "No"
+)
+
+subscribers_clean.loc[
+    (
+        subscribers_clean["age"] < 10
+    ) |
+    (
+        subscribers_clean["age"] > 100
+    ),
+    "age"
+] = np.nan
+
+print("\nCity Counts")
+print(
+    subscribers_clean["city"]
+    .value_counts()
+)
+
+print("\nAuto Renew Counts")
+print(
+    subscribers_clean["auto_renew"]
+    .value_counts(dropna=False)
+)
+
+print("\nMissing Age")
+print(
+    subscribers_clean["age"]
+    .isna()
+    .sum()
+)
+
+print("\nMissing Payment Mode")
+print(
+    subscribers_clean["payment_mode"]
+    .isna()
+    .sum()
+)
+
+# ============================================================
+# OPTIONAL CHURN CHECK
+# ============================================================
+
+possible_churn_cols = [
+    c for c in subscribers_clean.columns
+    if "churn" in c.lower()
+]
+
+print("\nPossible Churn Columns")
+print(possible_churn_cols)
+
+if len(possible_churn_cols) > 0:
+
+    churn_col = possible_churn_cols[0]
+
+    print("\nUsing churn column:", churn_col)
+
+    print(
+        subscribers_clean[churn_col]
+        .value_counts(dropna=False)
+    )
+
+# ============================================================
+# CLEAN RECHARGES
+# ============================================================
+
+print("\nCleaning recharges...")
+
+recharges_clean = (
+    recharges
+    .drop_duplicates()
+    .copy()
+)
+
+recharges_clean = recharges_clean[
+    recharges_clean["subscriber_id"].isin(
+        subscribers_clean["subscriber_id"]
+    )
+].copy()
+
+recharges_clean["status"] = (
+    recharges_clean["status"]
+    .astype(str)
+    .str.strip()
+    .str.lower()
+)
+
+monthly_lookup = subscribers_clean[
+    [
+        "subscriber_id",
+        "monthly_recharge_inr"
+    ]
+]
+
+recharges_clean = (
+    recharges_clean
+    .merge(
+        monthly_lookup,
+        on="subscriber_id",
+        how="left"
+    )
+)
+
+amount_numeric = pd.to_numeric(
+    recharges_clean["amount_inr"],
+    errors="coerce"
+)
+
+rebuilt_mask = amount_numeric.isna()
+
+print(
+    "\nRebuilt Amount Count:",
+    rebuilt_mask.sum()
+)
+
+recharges_clean["amount_inr"] = np.where(
+    rebuilt_mask,
+    recharges_clean["monthly_recharge_inr"],
+    amount_numeric
+)
+
+recharges_clean.drop(
+    columns=["monthly_recharge_inr"],
+    inplace=True
+)
+
+recharges_clean["recharge_date"] = pd.to_datetime(
+    recharges_clean["recharge_date"],
+    errors="coerce"
+)
+
+print("\nRecharge Status Counts")
+print(
+    recharges_clean["status"]
+    .value_counts()
+)
+
+successful_amount = (
+    recharges_clean
+    .query("status == 'success'")
+    ["amount_inr"]
+    .sum()
+)
+
+print(
+    "\nTotal Successful Amount:",
+    successful_amount
+)
+
+# ============================================================
+# SAVE CLEAN FILES
+# ============================================================
+
+subscribers_clean.to_csv(
+    CLEAN_DIR / "subscribers.csv",
+    index=False
+)
+
+recharges_clean.to_csv(
+    CLEAN_DIR / "recharges.csv",
+    index=False
+)
+
+plans.to_csv(
+    CLEAN_DIR / "plans.csv",
+    index=False
+)
+
+print("\nClean files saved.")
+
+# ============================================================
+# SQLITE DATABASE
+# ============================================================
+
+print("\nCreating SQLite database...")
+
+conn = sqlite3.connect(DB_PATH)
+
+subscribers_clean.to_sql(
+    "subscribers",
+    conn,
+    if_exists="replace",
+    index=False
+)
+
+recharges_clean.to_sql(
+    "recharges",
+    conn,
+    if_exists="replace",
+    index=False
+)
+
+plans.to_sql(
+    "plans",
+    conn,
+    if_exists="replace",
+    index=False
+)
+
+print("Database Created")
+
+# ============================================================
+# Q1
+# ============================================================
+
+Q1 = """
+SELECT
+    p.plan_name,
+    ROUND(SUM(r.amount_inr),2) AS total_revenue,
+    ROUND(AVG(r.amount_inr),2) AS avg_amount,
+    COUNT(DISTINCT s.subscriber_id) AS subscribers
+
+FROM recharges r
+
+INNER JOIN subscribers s
+ON s.subscriber_id = r.subscriber_id
+
+INNER JOIN plans p
+ON s.plan_id = p.plan_id
+
+WHERE r.status='success'
+
+GROUP BY p.plan_name
+
+ORDER BY total_revenue DESC
+"""
+
+q1_df = pd.read_sql(Q1, conn)
+
+print("\nQ1")
+print(q1_df)
+
+# ============================================================
+# Q2
+# ============================================================
+
+Q2 = """
+SELECT s.*
+FROM subscribers s
+
+LEFT JOIN
+(
+SELECT DISTINCT subscriber_id
+FROM recharges
+WHERE status='success'
+) r
+
+ON s.subscriber_id = r.subscriber_id
+
+WHERE r.subscriber_id IS NULL
+"""
+
+q2_df = pd.read_sql(Q2, conn)
+
+print("\nQ2 Subscribers Never Recharged")
+print(len(q2_df))
+
+# ============================================================
+# Q3
+# ============================================================
+
+Q3 = """
+WITH totals AS
+(
+SELECT
+s.subscriber_id,
+s.city,
+SUM(r.amount_inr) total_amount
+
+FROM subscribers s
+
+JOIN recharges r
+ON s.subscriber_id=r.subscriber_id
+
+WHERE r.status='success'
+
+GROUP BY
+s.subscriber_id,
+s.city
+)
+
+SELECT
+*,
+
+RANK() OVER(
+PARTITION BY city
+ORDER BY total_amount DESC
+) rank_val,
+
+DENSE_RANK() OVER(
+PARTITION BY city
+ORDER BY total_amount DESC
+) dense_rank_val,
+
+ROW_NUMBER() OVER(
+PARTITION BY city
+ORDER BY total_amount DESC,
+subscriber_id
+) row_num
+
+FROM totals
+"""
+
+q3_df = pd.read_sql(Q3, conn)
+
+print("\nQ3 Sample")
+print(q3_df.head())
+
+# ============================================================
+# Q4
+# ============================================================
+
+Q4 = """
+SELECT
+recharge_id,
+recharge_date,
+amount_inr,
+
+SUM(amount_inr)
+OVER(
+ORDER BY recharge_date,
+recharge_id
+) running_total
+
+FROM recharges
+
+WHERE subscriber_id='TP00010'
+AND status='success'
+
+ORDER BY recharge_date,
+recharge_id
+"""
+
+q4_df = pd.read_sql(Q4, conn)
+
+print("\nQ4")
+print(q4_df)
+
+# ============================================================
+# SAVE SQL FILE
+# ============================================================
+
+query_text = f"""
+
+-- Q1
+{Q1}
+
+-- Q2
+{Q2}
+
+-- Q3
+{Q3}
+
+-- Q4
+{Q4}
+"""
+
+with open(
+    SQL_DIR / "queries.sql",
+    "w",
+    encoding="utf-8"
+) as f:
+    f.write(query_text)
+
+print("\nqueries.sql saved.")
+
+# ============================================================
+# CLOSE CONNECTION
+# ============================================================
+
+conn.close()
+
+print("\nPART A COMPLETED SUCCESSFULLY")
